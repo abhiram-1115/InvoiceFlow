@@ -3,7 +3,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/dev-server.mjs",
-    "test": "node --test tests/integration.test.mjs"
+    "build": "node scripts/build.mjs && node scripts/validate-artifact.mjs",
+    "validate": "node scripts/validate-artifact.mjs",
+    "dev": "node scripts/build-ui.mjs && node scripts/dev-server.mjs",
+    "test": "node scripts/build-ui.mjs && node --test tests/integration.test.mjs"
+  },
+  "dependencies": {
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "lucide-react": "0.468.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.9"
+  },
+  "engines": {
+    "node": ">=24.0.0"
   }
 }
