@@ -6,13 +6,27 @@ An MCP-integrated invoicing workspace for freelancers and small businesses. Desc
 
 Opening the link creates a separate workspace for your browser. Use fictional client details when trying the demo.
 
+## From extra work to an approved invoice
+
+Try this in Claude after connecting the workspace:
+
+> Studio North agreed to build a five-page website for Nova Digital for ₹50,000. The client now wants an analytics dashboard for ₹8,000 and 3 extra days. Compare the request with the agreement and use create_change_order for the additional work only, in INR.
+
+1. Open **Change orders → Refresh → Review & share**. Edit the scope, extra fee and timeline.
+2. **Create client link** freezes the terms. Send only the **client link**, never the workspace or MCP URL. Anyone holding the client link can submit the first and final decision with a typed name; identity is not independently verified.
+3. For a demo, open that link in a separate browser and approve as a fictional reviewer. Declines cannot be converted.
+4. Refresh and choose **Create invoice**. The approved extra fee becomes a draft due in 15 days. Retrying returns the same invoice. The original order is preserved even if the draft is edited. Linked invoices cannot be deleted.
+5. Review and publish manually. Invoiced means a draft exists, not that payment was received.
+
+Claude compares the text; no model runs in InvoiceFlow. Use fictional data. No automatic emails, signature verification or payment processing.
+
 ## Features
 
 - React dashboard with invoice summaries, collection progress, search, sorting, and status filters.
 - Responsive invoice editor with live totals, tax calculations, and multiple line items.
 - Persistent invoice drafts and manual payment status tracking.
 - Public, read-only customer invoice links, plus print/save-to-PDF.
-- Claude integration via five remote Model Context Protocol (MCP) tools.
+- Claude integration via seven remote Model Context Protocol (MCP) tools.
 - Workspace-scoped access keys and server-side input validation.
 - No AI model, AI service API key, or inference calls inside InvoiceFlow.
 
@@ -61,7 +75,7 @@ npm run build
 
 The integration test exercises the actual backend with SQLite, covering the MCP handshake and tool discovery, draft creation, editing, publishing, payment summaries, validation, workspace isolation, unpublishing and deletion. The build produces a portable Worker ES module in `dist/server/index.js`, with SQL schema migrations in `dist/drizzle/`.
 
-The hosted app uses a D1 database. This repository intentionally excludes platform-specific project identifiers. For a separate Worker deployment, provision your own D1 database (binding name `DB`), apply the SQL under `drizzle/`, and deploy the built Worker with that binding configured. Review authentication, retention, limits and monitoring before real production use.
+The hosted app uses a D1 database. This repository intentionally excludes platform-specific project identifiers. For a separate Worker deployment, provision your own D1 database (binding name `DB`), apply both SQL migrations under `drizzle/` in numeric order (existing installations only need 0001_changes.sql), and deploy the built Worker with that binding configured. Review authentication, retention, limits and monitoring before real production use.
 
 ## Connect to Claude
 
@@ -84,6 +98,8 @@ Your workspace MCP URL grants access to that workspace. **Do not publish it, com
 
 | Tool | Operation |
 |---|---|
+| `create_change_order` | Draft proposed extra work for human review |
+| `list_change_orders` | List approval and conversion history without review links |
 | `create_invoice` | Create a persistent draft |
 | `list_invoices` | List workspace invoices |
 | `get_invoice` | Retrieve one invoice by ID |
