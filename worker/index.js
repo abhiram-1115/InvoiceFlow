@@ -58,7 +58,9 @@ async function setStatus(db,ws,id,status){
  await db.prepare('UPDATE invoices SET status=?,public_id=?,updated_at=? WHERE workspace_id=? AND id=?').bind(status,publicId,now(),ws,id).run();
  return get(db,ws,id);
 }
-async function remove(db,ws,id){await get(db,ws,id);await db.prepare('DELETE FROM invoices WHERE workspace_id=? AND id=?').bind(ws,id).run();}
+async function remove(db,ws,id){await get(db,ws,id);
+ if(await db.prepare('SELECT id FROM changes WHERE id=? AND workspace_id=?').bind(id,ws).first())fail('Keep linked invoices for the approval record.',409);
+ await db.prepare('DELETE FROM invoices WHERE workspace_id=? AND id=?').bind(ws,id).run();}
 function summarize(invoices){
  const byCurrency={};
  for(const i of invoices){const s=byCurrency[i.currency]??={invoiced:0,received:0,outstanding:0,draft:0};
@@ -68,7 +70,85 @@ function summarize(invoices){
 }
 const fieldSchema={issuer:{type:'string',description:'Name of the business issuing the invoice'},client:{type:'string',description:'Client or company name'},clientEmail:{type:'string'},currency:{type:'string',enum:currencyList},issued:{type:'string',description:'YYYY-MM-DD, defaults to today'},due:{type:'string',description:'YYYY-MM-DD'},tax:{type:'number',description:'Tax rate in percent',minimum:0,maximum:100},notes:{type:'string'},items:{type:'array',minItems:1,maxItems:30,items:{type:'object',properties:{description:{type:'string'},quantity:{type:'number'},rate:{type:'number',description:'Unit price in selected currency'}},required:['description','quantity','rate'],additionalProperties:false}}};
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
+const orderSchema=schema({
+ issuer:fieldSchema.issuer,client:fieldSchema.client,currency:fieldSchema.currency,
+ scope:{type:'string',description:'Original agreed scope'},
+ extra:{type:'string',description:'Additional work only, max 300 characters'},
+ fee:{type:'number',description:'Total extra fee only; ask the user if unknown'},
+ days:{type:'integer',description:'Extra calendar days',minimum:0,maximum:365}
+},['issuer','client','scope','extra','currency','fee','days']);
+function checkOrder(x){
+ if(!x||!currencyList.includes(x.currency)||!Number.isInteger(x.days))fail('Choose a currency and whole days.');
+ return {issuer:str(x.issuer,100,true),client:str(x.client,150,true),scope:str(x.scope,1000,true),
+ extra:str(x.extra,300,true),currency:x.currency,fee:Math.round(num(x.fee,.01,1e7)*100)/100,days:num(x.days,0,365)};
+}
+const orderSelect='SELECT c.*, i.number, i.created_at converted FROM changes c LEFT JOIN invoices i ON i.id=c.id AND i.workspace_id=c.workspace_id WHERE c.workspace_id=?';
+function asOrder(r){
+ return {...JSON.parse(r.data),id:r.id,revision:r.revision,created:r.created,shared:r.shared,
+ reviewer:r.reviewer,decided:r.decided,decision:r.decision,converted:r.converted,number:r.number,
+ status:r.number?'invoiced':r.decision||(r.shared?'pending':'draft'),
+ link:r.review_key&&!r.decision?'/review/'+r.review_key:null};
+}
+async function orders(db,ws){
+ return (await db.prepare(orderSelect+' ORDER BY c.created DESC').bind(ws).all()).results.map(asOrder);
+}
+async function order(db,ws,id){
+ const r=await db.prepare(orderSelect+' AND c.id=?').bind(ws,id).first();
+ if(!r)fail('Change order not found.',404);
+ return asOrder(r);
+}
+async function newOrder(db,ws,x){
+ const id=uuid(),data=checkOrder(x);
+ if((await db.prepare('SELECT count(*) n FROM changes WHERE workspace_id=?').bind(ws).first()).n>=200)fail('Workspace limit is 200 change orders.',409);
+ await db.prepare('INSERT INTO changes(id,workspace_id,data,created) VALUES(?,?,?,?)').bind(id,ws,JSON.stringify(data),now()).run();
+ return order(db,ws,id);
+}
+async function change(db,ws,id,action,x){
+ const o=await order(db,ws,id);
+ if(action==='convert'){
+  if(o.number)return get(db,ws,id);
+  if(o.status!=='approved')fail('Client approval is required.',409);
+  const data=validate({...o,due:new Date(Date.now()+15*86400000).toISOString().slice(0,10),
+   notes:'Approved change '+id.slice(0,8)+' · '+o.days+' extra days',items:[{description:o.extra,rate:o.fee,quantity:1}]});
+  const at=now();
+  // Reuse the order UUID as the invoice primary key: retries cannot double bill.
+  await db.prepare("INSERT OR IGNORE INTO invoices(id,workspace_id,number,data,status,created_at,updated_at) SELECT ?,?,?,?,'draft',?,? WHERE (SELECT COUNT(*) FROM invoices WHERE workspace_id=?)<200")
+   .bind(id,ws,'INV-'+id.slice(0,8).toUpperCase(),JSON.stringify(data),at,at,ws).run();
+  if(!(await order(db,ws,id)).number)fail('Cannot create invoice. Check workspace capacity.',409);
+  return get(db,ws,id);
+ }
+ if(o.shared||x.revision!==o.revision)fail('This proposal changed or was shared. Refresh before editing.',409);
+ const share=action==='share';
+ const result=await db.prepare('UPDATE changes SET data=?,review_key=?,shared=?,revision=revision+1 WHERE workspace_id=? AND id=? AND revision=? AND shared IS NULL RETURNING id')
+ .bind(JSON.stringify(checkOrder(x)),share?token():null,share?now():null,ws,id,o.revision).first();
+ if(!result)fail('Proposal changed. Refresh and retry.',409);
+ return order(db,ws,id);
+}
+async function review(db,key,req){
+ if(req.method==='POST'){
+  const form=await req.formData(),decision=form.get('decision');
+  if(!['approved','declined'].includes(decision))fail('Invalid response.');
+  const name=str(form.get('name'),100,true);
+  const result=await db.prepare('UPDATE changes SET decision=?,reviewer=?,decided=? WHERE review_key=? AND decision IS NULL RETURNING id').bind(decision,name,now(),key).first();
+  if(result)return Response.redirect(req.url,303);
+ }
+ const r=await db.prepare('SELECT * FROM changes WHERE review_key=?').bind(key).first();
+ if(!r)return html('<h1>Review link unavailable</h1>',404);
+ const o=asOrder(r);
+ return html(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Review extra work · InvoiceFlow</title><style>${PUBLIC_CSS}
+ .invoice-sheet{max-width:680px;overflow-wrap:anywhere}h2{font-size:16px;margin-bottom:4px}p{margin-top:4px;white-space:pre-wrap}input{border:1px solid #abc4c4;border-radius:8px;padding:12px;width:100%;font:inherit;margin:8px 0 16px}button{margin:4px}.cost{background:#eaf7f4;padding:18px;border-radius:12px;color:#09675c;margin:20px 0}.cost strong{display:block;font-size:28px}</style>
+ <main class="invoice-sheet"><div class="invoice-brand"><span>IF</span>InvoiceFlow</div>
+ <h1>Change order</h1><p>${escape(o.issuer)} · Prepared for ${escape(o.client)}</p>
+ <h2>Original agreement</h2><p>${escape(o.scope)}</p><h2>Additional work</h2><p>${escape(o.extra)}</p>
+ <div class="cost">Additional fee<strong>${money(o.fee,o.currency)}</strong>Delivery extension: ${o.days} calendar days</div>
+ ${r.decision?'<h2>Response recorded: '+r.decision+'</h2><p>'+escape(r.reviewer)+' · '+escape(r.decided)+'</p>':
+ '<form method="post"><p>Approving confirms the extra work, fee and timeline above. No payment is taken. Your response is final.</p><label>Your full name<input name="name" autocomplete="name" required pattern=".*\\S.*" maxlength="100"></label><button class="print-btn" name="decision" value="approved">Approve change</button><button class="print-btn" style="background:#edf1f3;color:#79352f" name="decision" value="declined">Decline</button></form>'}
+ </main></html>`);
+}
+
 const tools=[
+ {name:'create_change_order',description:'Draft additional work for human review. Compare scope with client requests first. Do not invent fees or timeline. Never sends or approves.',inputSchema:orderSchema},
+ {name:'list_change_orders',description:'List proposals, client decisions and invoice numbers without private review links.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'create_invoice',description:'Create a persistent draft invoice in this workspace. Ask for missing issuer, client, and line items. Returns ID, total, and status for human review. Does not send or publish it.',inputSchema:schema(fieldSchema,['issuer','client','items']),annotations:{readOnlyHint:false,destructiveHint:false}},
  {name:'list_invoices',description:'List all invoices in this workspace.',inputSchema:schema({}),annotations:{readOnlyHint:true}},
  {name:'get_invoice',description:'Get an invoice by its internal ID.',inputSchema:schema({id:{type:'string'}},['id']),annotations:{readOnlyHint:true}},
@@ -95,6 +175,8 @@ async function rpc(req,db,ws){
   const args=m.params?.arguments||{};let data;
   try{
    switch(m.params?.name){
+    case 'create_change_order':data=await newOrder(db,ws,args);break;
+    case 'list_change_orders':data=(await orders(db,ws)).map(({link,...item})=>item);break;
     case 'create_invoice':data=await create(db,ws,args);break;
     case 'list_invoices':data=await list(db,ws);break;
     case 'get_invoice':data=await get(db,ws,args.id);break;
@@ -131,6 +213,8 @@ export default {async fetch(req,env){
   }
   const m=p.match(/^\/connect\/([0-9a-f]{48})\/mcp\/?$/);
   if(m){const ws=await workspace(env.DB,m[1]);return rpc(req,env.DB,ws)}
+  const reviewPath=p.match(/^\/review\/([a-f0-9]{48})$/);
+  if(reviewPath&&['GET','POST'].includes(req.method))return await review(env.DB,reviewPath[1],req);
   const pub=p.match(/^\/invoice\/([0-9a-f-]{36})$/);
   if(pub&&req.method==='GET'){
    const row=await env.DB.prepare("SELECT * FROM invoices WHERE public_id=? AND status IN ('sent','paid')").bind(pub[1]).first();
@@ -138,7 +222,10 @@ export default {async fetch(req,env){
   }
   if(p.startsWith('/api/')){
    const ws=await workspace(env.DB,req.headers.get('Authorization')?.replace(/^Bearer /,''));
-   if(p==='/api/invoices'&&req.method==='GET'){const invoices=await list(env.DB,ws);return json({invoices,summary:summarize(invoices)})}
+   if(p==='/api/changes'&&req.method==='POST')return json(await newOrder(env.DB,ws,await body(req)),201);
+   const changePath=p.match(/^\/api\/changes\/([a-f0-9-]{36})\/(save|share|convert)$/);
+   if(changePath&&req.method==='POST')return json(await change(env.DB,ws,changePath[1],changePath[2],await body(req)));
+   if(p==='/api/invoices'&&req.method==='GET'){const invoices=await list(env.DB,ws);return json({invoices,changes:await orders(env.DB,ws),summary:summarize(invoices)})}
    if(p==='/api/invoices'&&req.method==='POST')return json(await create(env.DB,ws,await body(req)),201);
    const r=p.match(/^\/api\/invoices\/([0-9a-f-]{36})(\/status)?$/);
    if(r){

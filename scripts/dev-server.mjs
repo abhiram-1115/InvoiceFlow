@@ -5,6 +5,7 @@ import worker from '../worker/index.js';
 mkdirSync('.local',{recursive:true});
 const sql=new DatabaseSync('.local/invoiceflow.sqlite');
 if(!sql.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='workspaces'").get())sql.exec(readFileSync(new URL('../drizzle/0000_initial.sql',import.meta.url),'utf8'));
+sql.exec(readFileSync(new URL("../drizzle/0001_changes.sql",import.meta.url),"utf8"));
 const DB={prepare(query){const stmt=sql.prepare(query);return{bind(...args){return{async first(){return stmt.get(...args)??null},async all(){return{results:stmt.all(...args)}},async run(){return stmt.run(...args)}}}}}};
 const port=Number(process.env.PORT||3000);
 http.createServer(async (req,res)=>{
