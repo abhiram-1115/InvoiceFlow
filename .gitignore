@@ -1,5 +1,5 @@
 # Dependencies and build artifacts
-node_modules/
+node_modules
 dist/
 worker/ui.generated.js
 site.tar.gz
