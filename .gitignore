@@ -1,0 +1,20 @@
+# Dependencies and build artifacts
+node_modules/
+dist/
+worker/ui.generated.js
+site.tar.gz
+
+# Local database and secrets
+.local/
+.env
+.env.*
+!.env.example
+.openai/hosting.json
+.wrangler/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
