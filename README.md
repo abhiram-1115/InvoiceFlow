@@ -1,8 +1,10 @@
 # InvoiceFlow
 
-An MCP-integrated invoicing workspace for freelancers and small businesses. Describe an invoice to Claude, let the assistant create a structured draft through an MCP tool, and review, edit, publish, and track the invoice in InvoiceFlow.
+## [Launch the live application](https://invoiceflow-volopay.fairyjackrabbit5.chatgpt.site/)
 
-**Live demo:** [Open InvoiceFlow](https://invoiceflow-volopay.fairyjackrabbit5.chatgpt.site/)
+**Live URL:** https://invoiceflow-volopay.fairyjackrabbit5.chatgpt.site/
+
+An MCP-integrated invoicing workspace for freelancers and small businesses. Describe an invoice to Claude, let the assistant create a structured draft through an MCP tool, and review, edit, publish, and track the invoice in InvoiceFlow.
 
 Opening the link creates a separate workspace for your browser. Use fictional client details when trying the demo.
 
